@@ -15,7 +15,7 @@ typedef struct list //List structure to explain commands and their execution
     struct list *next; //pointer to the next command in the list
 }list;
 char *argv[20];int argc;
-int status=0;extern char **environ; //global variables to hold the command and its arguments
+int status=0,freed=0;extern char **environ; //global variables to hold the command and its arguments
 int input(char **command,ssize_t *len)
 {
     size_t cap=0; //capacity of the command buffer
@@ -27,9 +27,9 @@ int input(char **command,ssize_t *len)
     }
     else return 0; //return 0 if getline fails
     if((*len)<=1) return 0; //return 0 if the command is empty
-    return 1; //return 1 if the command is read successfully
+    freed=0;return 1; //return 1 if the command is read successfully
 }
-void tokenize(char *line, size_t len)
+void tokenize(char *line, ssize_t len)
 {   
     for(int i=0;i<argc;i++) free(argv[i]); //free previously allocated memory for argv
     for(int i=0;i<20;i++) 
@@ -39,7 +39,7 @@ void tokenize(char *line, size_t len)
     }
     argc=0;
     int k=0,ctr=4,dquote=0,squote=0; 
-    for(int i=0;i<len && argc<19;i++)
+    for(ssize_t i=0;i<len && argc<19;i++)
     {
         if(line[i]=='"') //check for double quotes
             if(squote) argv[argc][k++]=line[i];//if inside single quotes, treat double quotes as normal character
@@ -134,6 +134,7 @@ void free_comms(list *head)
         for(int j=0;j<20 && ptr->args[j]!=NULL;j++) free(ptr->args[j]);
         free(ptr);ptr=temp;
     }
+    freed=1;
 }
 list *execute_ext(list *ptr,pid_t pid)
 {
@@ -166,7 +167,8 @@ list *execute_ext(list *ptr,pid_t pid)
             else return ptr;
         }
     }
-    else perror("fork");//if fork fails, print error message
+    else {perror("fork");status=1;return ptr;}//if fork fails, print error message
+    return ptr;
 }
 list *execute_builtin(list *head,list *ptr,FILE *hist)  
 {
@@ -184,50 +186,56 @@ list *execute_builtin(list *head,list *ptr,FILE *hist)
     if(!strcmp(ptr->comm[1],"cd"))
     {
         char curr[PATH_MAX];getcwd(curr,sizeof(curr));
-        if(ptr->args[1]==NULL) {char *home=getenv("HOME");chdir(home);setenv("OLDPWD",curr,1);setenv("PWD",home,1);}
-        else if(ptr->args[2]!=NULL) {fprintf(stderr,"cd: Too many arguments\n");status=1;return ptr->next;}
-        else if(!strcmp(ptr->args[1],"-")) {char *old=getenv("OLDPWD");chdir(old);setenv("OLDPWD",curr,1);setenv("PWD",old,1);printf("%s\n",old);}
+        if(ptr->args[1]==NULL) {char *home=getenv("HOME");chdir(home);setenv("OLDPWD",curr,1);setenv("PWD",home,1);status=0;}
+        else if(ptr->args[2]!=NULL) {fprintf(stderr,"cd: Too many arguments\n");status=1;}
+        else if(!strcmp(ptr->args[1],"-")) {char *old=getenv("OLDPWD");chdir(old);setenv("OLDPWD",curr,1);setenv("PWD",old,1);fprintf(stdout,"%s\n",old);status=0;}
         else 
         {
-            if(chdir(ptr->args[1])==-1) {perror("cd");status=1;return ptr->next;}
-            else {setenv("OLDPWD",curr,1);setenv("PWD",ptr->args[1],1);}
+            if(chdir(ptr->args[1])==-1) {perror("cd");status=1;}
+            else {setenv("OLDPWD",curr,1);setenv("PWD",ptr->args[1],1);status=0;}
         }
-        status=0;
     }
             else if(!strcmp(ptr->comm[1],"exit"))
             {
-                if(ptr->args[1]==NULL) exit(status);
-                else if(ptr->args[2]!=NULL) {fprintf(stderr,"exit: Too many arguments\n");status=1;return ptr->next;}
+                if(ptr->args[1]==NULL) {free_comms(head);fclose(hist);exit(status);}
+                else if(ptr->args[2]!=NULL) {fprintf(stderr,"exit: Too many arguments\n");status=1;}
                 else
                 {
                     char *rem=NULL;long val=strtol(ptr->args[1],&rem,10);
-                    if(rem!=NULL || errno==ERANGE) {fprintf(stderr,"exit: Too many arguments\n");status=1;return ptr->next;}
-                    free_comms(head);fclose(hist);status=val && 0xFF;
+                    if(rem!=NULL || errno==ERANGE) {fprintf(stderr,"exit: Too many arguments\n");status=1;}
+                    free_comms(head);fclose(hist);status=val & 0xFF;
                     exit(status);
                 }
             }
             else if(!strcmp(ptr->comm[1],"export"))
             {
-                if(ptr->args[1]==NULL) for(int i=0;environ[i]!=NULL;i++) printf("%s\n",environ[i]);
+                if(ptr->args[1]==NULL) {for(int i=0;environ[i]!=NULL;i++) fprintf(stdout,"%s\n",environ[i]);status=0;}
                 else
-                for(int k=1;ptr->args[k]!=NULL;k++)
                 {
-                    char *env=malloc(sizeof(char));char *val=malloc(sizeof(char));
-                    int i=0;for(;ptr->args[k][i]!='=' && ptr->args[k][i]!='\0';i++) {env[i]=ptr->args[k][i];env=realloc(env,i+2);}env[i]='\0';
-                    if(ptr->args[k][i]=='\0') {fprintf(stderr,"Error: Expected VAR=VAL\n");free(env);free(val);status=1;return ptr->next;}
-                    int j=strlen(env);i++;for(;ptr->args[k][i]!='\0';i++) {val[i-j-1]=ptr->args[k][i];val=realloc(val,i-j+1);}val[i-j-1]='\0';
-                    setenv(env,val,1);free(env);free(val);
+                    for(int k=1;ptr->args[k]!=NULL;k++)
+                    {
+                        char *env=malloc(sizeof(char));char *val=malloc(sizeof(char));
+                        int i=0;for(;ptr->args[k][i]!='=' && ptr->args[k][i]!='\0';i++) {env[i]=ptr->args[k][i];env=realloc(env,i+2);}env[i]='\0';
+                        if(ptr->args[k][i]=='\0') {fprintf(stderr,"Error: Expected VAR=VAL\n");free(env);free(val);status=1;}
+                        int j=strlen(env);i++;for(;ptr->args[k][i]!='\0';i++) {val[i-j-1]=ptr->args[k][i];val=realloc(val,i-j+1);}val[i-j-1]='\0';
+                        setenv(env,val,1);free(env);free(val);status=0;
+                    }
                 }
-                status=0;
             }
             else if(!strcmp(ptr->comm[1],"unset"))
             {
-                if(ptr->args[1]!=NULL) for(int i=1;ptr->args[i]!=NULL;i++) if(unsetenv(ptr->args[i])!=0) {fprintf(stderr,"unset: '%s': not a valid identifier\n",ptr->args[i]);status=1;return ptr->next;}
-                status=0;
+                if(ptr->args[1]!=NULL) 
+                {
+                    for(int i=1;ptr->args[i]!=NULL;i++) 
+                    {
+                        if(unsetenv(ptr->args[i])!=0) {fprintf(stderr,"unset: '%s': not a valid identifier\n",ptr->args[i]);status=1;}
+                        else status=0;
+                    }
+                }
             }
             else if(!strcmp(ptr->comm[1],"history"))
             {
-                if(hist==NULL) {status=1;fprintf(stdout,"\n");return ptr->next;}
+                if(hist==NULL) {status=1;fprintf(stdout,"\n");}
                 char *cmd=NULL;size_t len=0;int cmdnum=0;
                 fseek(hist,0,SEEK_SET);
                 while(getline(&cmd,&len,hist)!=-1) fprintf(stdout,"%d. %s",++cmdnum,cmd);
@@ -235,39 +243,40 @@ list *execute_builtin(list *head,list *ptr,FILE *hist)
             }
             else if (!strcmp(ptr->comm[1], "help"))
             {
-                printf("Built-in Commands:\n");
-                printf("  cd [dir]            - Change the current working directory (defaults to HOME, '-' for OLDPWD).\n");
-                printf("  exit [status]       - Terminate the shell with an optional exit status (0-255).\n");
-                printf("  export [VAR=VAL...] - Display all exported environment variables or set new ones.\n");
-                printf("  unset [VAR...]      - Remove one or more environment variables from the shell.\n");
-                printf("  history             - Display the numbered list of previously entered commands.\n");
-                printf("  help                - Display this help menu.\n\n");
-                printf("External Commands:\n");
-                printf("  ls [options] [dir]  - List files and directories in the specified path.\n");
-                printf("  pwd                 - Print the absolute path of the current working directory.\n");
-                printf("  mkdir [dir...]      - Create one or more new directories.\n");
-                printf("  rmdir [dir...]      - Remove empty directories.\n");
-                printf("  touch [file...]     - Create empty files or update file timestamps.\n");
-                printf("  cp [src] [dest]     - Copy files or directories from source to destination.\n");
-                printf("  mv [src] [dest]     - Move or rename files and directories.\n");
-                printf("  rm [options] [file] - Remove files or directories.\n");
-                printf("  cat [file...]       - Concatenate and display file contents on standard output.\n");
-                printf("  head [file]         - Output the first 10 lines (or specified count) of a file.\n");
-                printf("  tail [file]         - Output the last 10 lines (or specified count) of a file.\n");
-                printf("  less [file]         - View file contents interactively one screen at a time.\n");
-                printf("  grep [pattern] [f]  - Search for lines matching a text or regex pattern.\n");
-                printf("  find [path] [expr]  - Search for files and directories in a directory hierarchy.\n");
-                printf("  wc [file...]        - Count lines, words, and bytes in files.\n");
-                printf("  sort [file...]      - Sort lines of text files alphabetically or numerically.\n");
-                printf("  chmod [mode] [file] - Change file or directory access permissions.\n");
-                printf("  chown [owner] [f]   - Change file or directory user and group ownership.\n");
-                printf("  ps [options]        - Display a snapshot of currently running processes.\n");
-                printf("  kill [pid]          - Send a signal (default SIGTERM) to terminate a process by PID.\n");
-                printf("  df [options]        - Report filesystem disk space usage.\n");
-                printf("  man [command]       - Display the system manual page for a given command.\n");
+                fprintf(stdout,"Built-in Commands:\n");
+                fprintf(stdout,"  cd [dir]            - Change the current working directory (defaults to HOME, '-' for OLDPWD).\n");
+                fprintf(stdout, "  exit [status]       - Terminate the shell with an optional exit status (0-255).\n");
+                fprintf(stdout,"  export [VAR=VAL...] - Display all exported environment variables or set new ones.\n");
+                fprintf(stdout,"  unset [VAR...]      - Remove one or more environment variables from the shell.\n");
+                fprintf(stdout,"  history             - Display the numbered list of previously entered commands.\n");
+                fprintf(stdout,"  help                - Display this help menu.\n\n");
+                fprintf(stdout,"External Commands:\n");
+                fprintf(stdout,"  ls [options] [dir]  - List files and directories in the specified path.\n");
+                fprintf(stdout,"  pwd                 - Print the absolute path of the current working directory.\n");
+                fprintf(stdout,"  mkdir [dir...]      - Create one or more new directories.\n");
+                fprintf(stdout,"  rmdir [dir...]      - Remove empty directories.\n");
+                fprintf(stdout,"  touch [file...]     - Create empty files or update file timestamps.\n");
+                fprintf(stdout,"  cp [src] [dest]     - Copy files or directories from source to destination.\n");
+                fprintf(stdout,"  mv [src] [dest]     - Move or rename files and directories.\n");
+                fprintf(stdout,"  rm [options] [file] - Remove files or directories.\n");
+                fprintf(stdout,"  cat [file...]       - Concatenate and display file contents on standard output.\n");
+                fprintf(stdout,"  head [file]         - Output the first 10 lines (or specified count) of a file.\n");
+                fprintf(stdout,"  tail [file]         - Output the last 10 lines (or specified count) of a file.\n");
+                fprintf(stdout,"  less [file]         - View file contents interactively one screen at a time.\n");
+                fprintf(stdout,"  grep [pattern] [f]  - Search for lines matching a text or regex pattern.\n");
+                fprintf(stdout,"  find [path] [expr]  - Search for files and directories in a directory hierarchy.\n");
+                fprintf(stdout,"  wc [file...]        - Count lines, words, and bytes in files.\n");
+                fprintf(stdout,"  sort [file...]      - Sort lines of text files alphabetically or numerically.\n");
+                fprintf(stdout,"  chmod [mode] [file] - Change file or directory access permissions.\n");
+                fprintf(stdout,"  chown [owner] [f]   - Change file or directory user and group ownership.\n");
+                fprintf(stdout,"  ps [options]        - Display a snapshot of currently running processes.\n");
+                fprintf(stdout,"  kill [pid]          - Send a signal (default SIGTERM) to terminate a process by PID.\n");
+                fprintf(stdout,"  df [options]        - Report filesystem disk space usage.\n");
+                fprintf(stdout,"  man [command]       - Display the system manual page for a given command.\n");
                 status = 0;
             }
             dup2(inpfd,STDIN_FILENO);dup2(opfd,STDOUT_FILENO);dup2(errfd,STDERR_FILENO);
+            close(inpfd);close(opfd);close(errfd);
             if(!ptr->exit[0] || (ptr->comm[2] && !strcmp(ptr->comm[2],"pipe"))) return ptr;
             if(ptr->exit[0] && !strcmp(ptr->exit,"&&")) if(status==0) return ptr; else return ptr->next;
             else if(!strcmp(ptr->exit,"||")) if(status!=0) return ptr; else return ptr->next;
@@ -275,11 +284,11 @@ list *execute_builtin(list *head,list *ptr,FILE *hist)
         }
 int main()
 {
-    FILE *file=fopen("history.txt","a+");
+    FILE *file=fopen(".history.txt","a+");
     while(1)
     {
         printf("\033[1;36mShellForge> \033[0m");fflush(stdout);
-        char *command=NULL;ssize_t len=0;
+        char *command=NULL;ssize_t len=0;int freed=0;
         if(input(&command,&len)) tokenize(command,len);
         else continue;
         if(status) continue;
@@ -287,12 +296,11 @@ int main()
         else continue;
         free(command);
         list *head=parse();if(status) {free_comms(head);continue;}
-        int pipecheck=0;
         for(list *ptr=head;ptr!=NULL;ptr=ptr->next) 
         {
             if(ptr->comm[2] && !strcmp(ptr->comm[2],"pipe"))
             {
-                int pipefd[2];pipecheck=1;
+                int pipefd[2];
                 if(pipe(pipefd)==-1) {perror("pipe");status=1;break;}
                 pid_t pid1=fork();
                 if(pid1==0) 
@@ -316,14 +324,14 @@ int main()
                 close(pipefd[0]);close(pipefd[1]);
                 int wstatus;waitpid(pid1,NULL,0);waitpid(pid2,&wstatus,0);
                 if(WIFEXITED(wstatus)) status=WEXITSTATUS(wstatus);
-                if(ptr->exit[0] && !strcmp(ptr->exit,"&&")) if(status!=0) ptr=ptr->next;
-                else if(!strcmp(ptr->exit,"||")) if(status==0) ptr=ptr->next;
+                if(ptr->exit[0] && !strcmp(ptr->exit,"&&")) {if(status!=0) {ptr=ptr->next;}}
+                else if(!strcmp(ptr->exit,"||")) {if(status==0) ptr=ptr->next;}
                 continue;
             }
             if(!strcmp(ptr->comm[0],"External")) {pid_t pid=fork();ptr=execute_ext(ptr,pid);}
             else if(!strcmp(ptr->comm[0],"Built-in")) ptr=execute_builtin(head,ptr,file);
             if(status && !ptr->exit[0]) {free_comms(head);status=0;break;}
         }
-        if(pipecheck) free_comms(head);status=0;
+        if(!freed) {free_comms(head);status=0;}
     }
 }

@@ -8,3 +8,5 @@ core.*main
 *.out
 core
 core.*
+history.txt
+*.log
