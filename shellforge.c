@@ -202,7 +202,7 @@ list *execute_builtin(list *head,list *ptr,FILE *hist)
                 else
                 {
                     char *rem=NULL;long val=strtol(ptr->args[1],&rem,10);
-                    if(rem!=NULL || errno==ERANGE) {fprintf(stderr,"exit: Too many arguments\n");status=1;}
+                    if(rem==ptr->args[1] || *rem!='\0' || errno==ERANGE) {fprintf(stderr,"exit: Too many arguments\n");status=1;}
                     free_comms(head);fclose(hist);status=val & 0xFF;
                     exit(status);
                 }
@@ -214,11 +214,10 @@ list *execute_builtin(list *head,list *ptr,FILE *hist)
                 {
                     for(int k=1;ptr->args[k]!=NULL;k++)
                     {
-                        char *env=malloc(sizeof(char));char *val=malloc(sizeof(char));
-                        int i=0;for(;ptr->args[k][i]!='=' && ptr->args[k][i]!='\0';i++) {env[i]=ptr->args[k][i];env=realloc(env,i+2);}env[i]='\0';
-                        if(ptr->args[k][i]=='\0') {fprintf(stderr,"Error: Expected VAR=VAL\n");free(env);free(val);status=1;}
-                        int j=strlen(env);i++;for(;ptr->args[k][i]!='\0';i++) {val[i-j-1]=ptr->args[k][i];val=realloc(val,i-j+1);}val[i-j-1]='\0';
-                        setenv(env,val,1);free(env);free(val);status=0;
+                        char *eq=strchr(ptr->args[k],'=');
+                        if(eq==NULL) {fprintf(stderr,"export: '%s': not a valid identifier\n",ptr->args[k]);status=1;continue;}
+                        eq='\0';char *env=ptr->args[k];char *val=eq+1;
+                        setenv(env,val,1);free(env);free(val);free(eq);status=0;
                     }
                 }
             }
@@ -288,7 +287,7 @@ int main()
     while(1)
     {
         printf("\033[1;36mShellForge> \033[0m");fflush(stdout);
-        char *command=NULL;ssize_t len=0;int freed=0;
+        char *command=NULL;ssize_t len=0;status=0;
         if(input(&command,&len)) tokenize(command,len);
         else continue;
         if(status) continue;
