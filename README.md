@@ -41,13 +41,11 @@ ShellForge can execute standard system utilities available through the system's 
 
 ShellForge supports the following command operators:
 
-| Operator | Functionality |
-|---|---|
-| `;` | Execute commands sequentially. |
-| `&&` | Execute the next command if the preceding command succeeds. |
-| `||` | Execute the next command if the preceding command fails. |
-| `|` | Pipe the output of one command into another. |
-| `&` | Launch an external command without waiting for its completion. |
+- `;` — Execute commands sequentially.
+- `&&` — Execute the next command only if the previous command succeeds.
+- `||` — Execute the next command only if the previous command fails.
+- `|` — Pipe the output of one command into the next command.
+- `&` — Run a command in the background.
 
 Conditional execution is based on the exit status returned by the preceding command.
 
