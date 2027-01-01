@@ -1,0 +1,10 @@
+shellforge
+main
+*.o
+*.out
+core
+core.*main
+*.o
+*.out
+core
+core.*
